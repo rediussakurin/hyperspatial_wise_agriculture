@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智慧农业 — 端侧与云端通信模拟</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+    <style>
+        *{box-sizing:border-box;margin:0;padding:0}
+        body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#0b1721;color:#d1d9e0;min-height:100vh}
+        .container{max-width:1400px;margin:0 auto;padding:16px}
+        h1{font-size:1.35rem;color:#5eead4;margin-bottom:4px}
+        h2{font-size:.95rem;color:#94a3b8;margin-bottom:10px}
+        .card{background:#13212e;border:1px solid #1e3346;border-radius:10px;padding:16px;margin-bottom:12px}
+        .row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+        .spacer{flex:1}
+        input[type=file]{display:none}
+        .btn{display:inline-flex;align-items:center;gap:5px;padding:8px 16px;border:none;border-radius:6px;font-size:.82rem;font-weight:500;cursor:pointer;transition:.15s}
+        .btn-primary{background:#14b8a6;color:#0b1721}
+        .btn-primary:hover{background:#0d9488}
+        .btn-secondary{background:#1e3346;color:#94a3b8;border:1px solid #2a4056}
+        .btn-secondary:hover{background:#2a4056}
+        .btn-accent{background:#6366f1;color:#fff}
+        .btn-accent:hover{background:#4f46e5}
+        .btn:disabled{opacity:.4;cursor:not-allowed}
+        .file-area{border:2px dashed #1e3346;border-radius:10px;padding:22px;text-align:center;cursor:pointer;transition:.2s}
+        .file-area:hover{border-color:#14b8a6;background:rgba(20,184,166,.05)}
+        .file-area .icon{font-size:1.6rem;color:#3a5068;margin-bottom:4px}
+        .file-area .text{color:#64748b;font-size:.82rem}
+        .file-area .filename{color:#5eead4;font-size:.78rem;margin-top:3px}
+        .stat{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;background:#0b1721;border-radius:5px;font-size:.78rem;color:#94a3b8;margin:2px}
+        .stat strong{color:#5eead4}
+        .canvas-row{display:flex;gap:16px;flex-wrap:wrap;justify-content:center}
+        .canvas-box{text-align:center;position:relative}
+        .canvas-box canvas{border:1px solid #2a4056;border-radius:4px;background:#0a141d}
+        .canvas-box .label{font-size:.78rem;color:#94a3b8;margin-top:5px}
+        .canvas-box .sub{font-size:.7rem;color:#4a5568}
+        .scan-marker{position:absolute;width:4px;height:4px;background:#f0883e;border-radius:50%;pointer-events:none;z-index:2}
+        .control-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0}
+        .control-bar label{font-size:.78rem;color:#94a3b8}
+        .control-bar input[type=range]{accent-color:#14b8a6;width:130px}
+        .progress-row{display:flex;align-items:center;gap:10px;margin-top:6px}
+        .progress-bar{flex:1;height:5px;background:#1e3346;border-radius:3px;overflow:hidden}
+        .progress-fill{height:100%;background:linear-gradient(90deg,#14b8a6,#6366f1);transition:width .15s}
+        .progress-text{font-size:.72rem;color:#64748b;min-width:100px;text-align:right}
+        .spectrum-section canvas{width:100%!important;height:250px!important}
+        .spectrum-header{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+        .spectrum-header .coord{font-size:.78rem;color:#94a3b8}
+        .error{color:#f87171;font-size:.78rem;padding:6px 10px;background:rgba(239,68,68,.08);border-radius:6px;margin-top:6px}
+        .hidden{display:none!important}
+        .band-row{display:flex;gap:8px;align-items:center}
+        .band-row label{width:14px;text-align:right;font-size:.78rem;font-weight:600}
+        .band-row input{width:58px!important;background:#0b1721;border:1px solid #1e3346;color:#d1d9e0;padding:3px 6px;border-radius:4px;font-size:.78rem}
+        .legend-hint{font-size:.7rem;color:#64748b;margin-left:8px}
+        @media(max-width:900px){.canvas-row{flex-direction:column;align-items:center}}
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>智慧农业 — 端侧 (无人机) 与云端通信模拟</h1>
+
+    <!-- 上传 -->
+    <div class="card">
+        <h2>步骤 1 — 上传原始高光谱图像 (.mat)</h2>
+        <div class="file-area" id="uploadArea" onclick="document.getElementById('fileInput').click()">
+            <div class="icon">&#128194;</div>
+            <div class="text">点击或拖拽上传 .mat 文件（模拟无人机拍摄目标）</div>
+            <div class="filename" id="uploadFilename"></div>
+        </div>
+        <input type="file" id="fileInput" accept=".mat" onchange="handleUpload(this.files[0])">
+        <div id="uploadMeta" style="margin-top:6px"></div>
+        <div id="uploadError" class="error hidden"></div>
+    </div>
+
+    <!-- 扫描控制 + 画布 -->
+    <div class="card hidden" id="scanCard">
+        <h2>步骤 2 — 推扫式 S 形走位模拟</h2>
+        <div class="row" style="margin-bottom:6px">
+            <div class="band-row"><label style="color:#f87171">R</label><input type="number" id="rBand" value="30" min="1"></div>
+            <div class="band-row"><label style="color:#4ade80">G</label><input type="number" id="gBand" value="20" min="1"></div>
+            <div class="band-row"><label style="color:#60a5fa">B</label><input type="number" id="bBand" value="10" min="1"></div>
+            <span class="spacer"></span>
+            <label>像素/秒:</label>
+            <input type="range" id="speedSlider" min="200" max="8000" value="1000" step="100" oninput="updateSpeed(this.value)">
+            <span id="speedLabel" style="font-size:.78rem;color:#5eead4">1000 px/s</span>
+            <button class="btn btn-primary" onclick="startScan()" id="startBtn">开始扫描</button>
+            <button class="btn btn-secondary" onclick="togglePause()" id="pauseBtn" disabled>暂停</button>
+            <button class="btn btn-accent" onclick="resetScan()">重置</button>
+        </div>
+
+        <div class="canvas-row">
+            <div class="canvas-box" id="origBox">
+                <div class="label">原始拍摄 · 推扫式 S 形 <span id="origStatus" style="color:#f0883e;font-size:.72rem">待机</span></div>
+                <canvas id="origCanvas"></canvas>
+                <div class="sub">边拍摄边传输</div>
+            </div>
+            <div class="canvas-box" id="reconBox">
+                <div class="label">压缩→传输→解压 <span id="reconStatus" style="color:#3fb950;font-size:.72rem">待机</span></div>
+                <canvas id="reconCanvas"></canvas>
+                <div class="sub">列级压缩 · 滞后 1 列</div>
+            </div>
+        </div>
+
+        <div class="progress-row">
+            <span style="font-size:.72rem;color:#64748b">进度</span>
+            <div class="progress-bar"><div class="progress-fill" id="progressFill" style="width:0%"></div></div>
+            <div class="progress-text" id="progressText">0 / 0 列</div>
+        </div>
+    </div>
+
+    <!-- 光谱 -->
+    <div class="card hidden" id="spectrumCard">
+        <h2>步骤 3 — 光谱曲线对比</h2>
+        <div class="spectrum-header">
+            <span class="coord" id="spectrumCoord">点击画布中任意已扫描像素查看光谱</span>
+        </div>
+        <div class="spectrum-section"><canvas id="chart-spectrum"></canvas></div>
+        <div id="spectrumError" class="error hidden"></div>
+    </div>
+</div>
+
+<script>
+    // ═══════════ 全局状态 ═══════════
+    let fileId = null, imageW = 0, imageH = 0, imageB = 0;
+    let pxPerSec = 1000;
+    let animId = null, paused = false;
+
+    // 列数据缓存（init 后一次性加载）
+    let columnData = [];  // [{direction, orig_rgb:[[r,g,b]...], recon_rgb:[[r,g,b]...]}]
+
+    // 扫描游标（左画布 = 拍摄端）
+    let captureCol = 0, captureRow = 0;       // 当前拍摄到的位置
+
+    // 右画布游标（重构端，滞后）
+    let reconCol = 0, reconRow = 0;           // 右画布当前显示到的位置
+    let rightQueue = [];                        // 已完成压缩传输的列索引队列
+
+    // 光谱
+    let spectrumChart = null, spectrumHidden = {};
+
+    function updateSpeed(v) {
+        pxPerSec = parseInt(v);
+        document.getElementById('speedLabel').textContent = pxPerSec + ' px/s';
+    }
+
+    // ═══════════ 上传 ═══════════
+    async function handleUpload(file) {
+        if (!file) return;
+        document.getElementById('uploadFilename').textContent = file.name;
+        document.getElementById('uploadError').classList.add('hidden');
+        let form = new FormData(); form.append('file', file);
+        try {
+            let r = await fetch('/upload', {method:'POST',body:form});
+            let d = await r.json();
+            if (d.error) throw new Error(d.error);
+            fileId = d.file_id; imageB = d.bands; imageH = d.height; imageW = d.width;
+            document.getElementById('uploadMeta').innerHTML =
+                '<span class="stat">波段:<strong>'+imageB+'</strong></span>'+
+                '<span class="stat">尺寸:<strong>'+imageW+'×'+imageH+'</strong></span>'+
+                '<span class="stat">文件:<strong>'+d.filename+'</strong></span>';
+            document.getElementById('rBand').max = imageB-1;
+            document.getElementById('gBand').max = imageB-1;
+            document.getElementById('bBand').max = imageB-1;
+            document.getElementById('scanCard').classList.remove('hidden');
+        } catch(e) {
+            document.getElementById('uploadError').textContent = e.message;
+            document.getElementById('uploadError').classList.remove('hidden');
+        }
+    }
+
+    // ═══════════ 扫描 ═══════════
+    async function startScan() {
+        if (!fileId) return;
+        let btn = document.getElementById('startBtn');
+        btn.disabled = true; btn.textContent = '初始化中...';
+
+        let rb = parseInt(document.getElementById('rBand').value)||30;
+        let gb = parseInt(document.getElementById('gBand').value)||20;
+        let bb = parseInt(document.getElementById('bBand').value)||10;
+
+        try {
+            // 1) 拟合模型 + 预计算
+            let r1 = await fetch('/init', {
+                method:'POST', headers:{'Content-Type':'application/json'},
+                body: JSON.stringify({file_id:fileId, level:'light', r_band:rb, g_band:gb, b_band:bb})
+            });
+            let d1 = await r1.json();
+            if (d1.error) throw new Error(d1.error);
+
+            // 2) 一次性加载所有列 RGB 数据
+            let r2 = await fetch('/columns_all?sid='+fileId);
+            let d2 = await r2.json();
+            if (d2.error) throw new Error(d2.error);
+            columnData = d2.columns;
+        } catch(e) {
+            alert('初始化失败: '+e.message);
+            btn.disabled = false; btn.textContent = '开始扫描';
+            return;
+        }
+
+        // 准备画布
+        setupCanvases();
+
+        // 重置状态
+        captureCol = 0; captureRow = 0;
+        reconCol = 0; reconRow = 0;
+        rightQueue = [];
+        paused = false;
+
+        document.getElementById('startBtn').disabled = true;
+        document.getElementById('pauseBtn').disabled = false;
+        document.getElementById('pauseBtn').textContent = '暂停';
+        document.getElementById('spectrumCard').classList.remove('hidden');
+        btn.textContent = '扫描中...';
+
+        // 启动动画循环
+        let lastTime = performance.now();
+        let pxAccum = 0;
+
+        function animate(now) {
+            if (paused) { animId = null; return; }
+            animId = requestAnimationFrame(animate);
+
+            let dt = (now - lastTime) / 1000;
+            lastTime = now;
+            if (dt <= 0 || dt > 0.5) dt = 0.016;  // cap at ~60fps equivalent
+
+            pxAccum += pxPerSec * dt;
+            let pixelsToAdvance = Math.floor(pxAccum);
+            pxAccum -= pixelsToAdvance;
+
+            for (let p = 0; p < pixelsToAdvance; p++) {
+                advanceOnePixel();
+                if (captureCol >= imageW) { finishScan(); return; }
+            }
+
+            updateProgress();
+        }
+
+        animId = requestAnimationFrame(animate);
+    }
+
+    function advanceOnePixel() {
+        // ── 1) 左画布：拍摄端逐像素绘制 ──
+        if (captureCol < imageW) {
+            let col = columnData[captureCol];
+            if (col) {
+                let rgb = col.orig_rgb[captureRow];
+                drawCanvasPixel('origCanvas', captureCol, captureRow, col.direction, rgb);
+            }
+            // 更新状态文字
+            let dirLabel = columnData[captureCol] && columnData[captureCol].direction === 1 ? '↓' : '↑';
+            document.getElementById('origStatus').innerHTML =
+                '第'+captureCol+'列 '+dirLabel+' row='+captureRow;
+
+            captureRow++;
+            if (captureRow >= imageH) {
+                rightQueue.push(captureCol);
+                captureCol++;
+                captureRow = 0;
+            }
+        }
+
+        // ── 2) 右画布：重构端（滞后）逐像素绘制 ──
+        if (rightQueue.length > 0) {
+            let rColIdx = rightQueue[0];
+            if (reconCol < rColIdx || (reconCol === rColIdx && reconRow < imageH)) {
+                if (reconCol < rColIdx) { reconCol = rColIdx; reconRow = 0; }
+                let col = columnData[reconCol];
+                if (col && reconRow < imageH) {
+                    let rgb = col.recon_rgb[reconRow];
+                    drawCanvasPixel('reconCanvas', reconCol, reconRow, col.direction, rgb);
+                    document.getElementById('reconStatus').innerHTML =
+                        '第'+reconCol+'列 '+ (col.direction===1?'↓':'↑') +' row='+reconRow;
+                }
+                reconRow++;
+                if (reconRow >= imageH) {
+                    reconCol++;
+                    reconRow = 0;
+                    if (reconCol > rightQueue[0]) { rightQueue.shift(); }
+                }
+            }
+        }
+    }
+
+    function drawCanvasPixel(canvasId, col, row, direction, rgb) {
+        let canvas = document.getElementById(canvasId);
+        let ctx = canvas.getContext('2d');
+        let y = (direction === 1) ? row : (imageH - 1 - row);
+        ctx.fillStyle = 'rgb('+rgb[0]+','+rgb[1]+','+rgb[2]+')';
+        ctx.fillRect(col, y, 1, 1);
+    }
+
+    function setupCanvases() {
+        ['origCanvas','reconCanvas'].forEach(function(id) {
+            let c = document.getElementById(id);
+            c.width = imageW; c.height = imageH;
+            let ctx = c.getContext('2d');
+            ctx.fillStyle = '#0a141d'; ctx.fillRect(0,0,imageW,imageH);
+        });
+        document.getElementById('progressFill').style.width = '0%';
+        document.getElementById('progressText').textContent = '0 / '+imageW+' 列';
+        document.getElementById('origStatus').innerHTML = '待机';
+        document.getElementById('reconStatus').innerHTML = '待机';
+    }
+
+    function updateProgress() {
+        let pct = Math.min(100, Math.round(captureCol / imageW * 100));
+        document.getElementById('progressFill').style.width = pct+'%';
+        document.getElementById('progressText').textContent = captureCol+' / '+imageW+' 列';
+    }
+
+    function togglePause() {
+        paused = !paused;
+        let btn = document.getElementById('pauseBtn');
+        if (paused) {
+            btn.textContent = '继续';
+            if (animId) { cancelAnimationFrame(animId); animId = null; }
+        } else {
+            btn.textContent = '暂停';
+            // 重新启动动画
+            let lastTime = performance.now();
+            let pxAccum = 0;
+            function animate(now) {
+                if (paused) { animId = null; return; }
+                animId = requestAnimationFrame(animate);
+                let dt = (now - lastTime) / 1000;
+                lastTime = now;
+                if (dt <= 0 || dt > 0.5) dt = 0.016;
+                pxAccum += pxPerSec * dt;
+                let pts = Math.floor(pxAccum);
+                pxAccum -= pts;
+                for (let p = 0; p < pts; p++) {
+                    advanceOnePixel();
+                    if (captureCol >= imageW) { finishScan(); return; }
+                }
+                updateProgress();
+            }
+            animId = requestAnimationFrame(animate);
+        }
+    }
+
+    function resetScan() {
+        if (animId) { cancelAnimationFrame(animId); animId = null; }
+        captureCol = 0; captureRow = 0;
+        reconCol = 0; reconRow = 0;
+        rightQueue = [];
+        paused = false;
+        if (fileId) {
+            setupCanvases();
+            document.getElementById('startBtn').disabled = false;
+            document.getElementById('startBtn').textContent = '开始扫描';
+            document.getElementById('pauseBtn').disabled = true;
+        }
+    }
+
+    function finishScan() {
+        if (animId) { cancelAnimationFrame(animId); animId = null; }
+        document.getElementById('startBtn').disabled = false;
+        document.getElementById('startBtn').textContent = '开始扫描';
+        document.getElementById('pauseBtn').disabled = true;
+        document.getElementById('origStatus').innerHTML = '扫描完成';
+        document.getElementById('reconStatus').innerHTML = '重构完成';
+        updateProgress();
+    }
+
+    // ═══════════ 光谱 ═══════════
+    ['origCanvas','reconCanvas'].forEach(function(id) {
+        document.getElementById(id).addEventListener('click', function(e) {
+            let canvas = e.target;
+            let rect = canvas.getBoundingClientRect();
+            let sx = canvas.width / rect.width;
+            let sy = canvas.height / rect.height;
+            let px = Math.floor((e.clientX - rect.left) * sx);
+            let py = Math.floor((e.clientY - rect.top) * sy);
+            if (px < 0 || px >= imageW || py < 0 || py >= imageH) return;
+            // 注意：画布上 y 是物理坐标，但 S 形扫描时偶数列 y=0 是顶，奇数列 y=H-1 是顶
+            // 光谱数据按物理坐标存储，无需转换
+            fetchSpectrum(px, py);
+        });
+    });
+
+    async function fetchSpectrum(x, y) {
+        if (!fileId) return;
+        document.getElementById('spectrumCoord').textContent = '像素 ('+x+', '+y+')';
+        document.getElementById('spectrumError').classList.add('hidden');
+        try {
+            let r = await fetch('/spectrum', {
+                method:'POST', headers:{'Content-Type':'application/json'},
+                body: JSON.stringify({file_id:fileId, x:x, y:y})
+            });
+            let d = await r.json();
+            if (d.error) throw new Error(d.error);
+            renderSpectrumChart(d);
+        } catch(e) {
+            document.getElementById('spectrumError').textContent = e.message;
+            document.getElementById('spectrumError').classList.remove('hidden');
+        }
+    }
+
+    function renderSpectrumChart(d) {
+        if (spectrumChart) {
+            spectrumChart.data.datasets.forEach(function(ds, i) {
+                var key = ds._spectrumKey;
+                if (key) {
+                    var meta = spectrumChart.getDatasetMeta(i);
+                    spectrumHidden[key] = (meta && meta.hidden) ? true : false;
+                }
+            });
+            spectrumChart.destroy(); spectrumChart = null;
+        }
+        var ctx = document.getElementById('chart-spectrum').getContext('2d');
+        var datasets = [];
+        var bands = [];
+        var B = d.orig_spectrum ? d.orig_spectrum.length : (d.recon_spectrum ? d.recon_spectrum.length : 0);
+        for (var i = 1; i <= B; i++) bands.push(i);
+
+        if (d.recon_spectrum) {
+            var dsR = {label:'重构光谱',_spectrumKey:'recon',
+                data:bands.map(function(b,i){return{x:b,y:d.recon_spectrum[i]};}),
+                borderColor:'#3fb950',borderWidth:2,pointRadius:0,fill:false,tension:.2};
+            datasets.push(dsR);
+        }
+        if (d.comp_spectrum) {
+            var cl=[]; for(var j=1;j<=d.comp_spectrum.length;j++) cl.push(j);
+            var dsC = {label:'压缩后 ('+d.comp_spectrum.length+' 维)',_spectrumKey:'comp',
+                data:cl.map(function(b,i){return{x:b,y:d.comp_spectrum[i]};}),
+                backgroundColor:'#f0883e',borderColor:'rgba(240,136,62,.4)',pointRadius:5,pointStyle:'rectRounded',showLine:false};
+            datasets.push(dsC);
+        }
+        if (d.orig_spectrum) {
+            var dsO = {label:'原始光谱',_spectrumKey:'orig',
+                data:bands.map(function(b,i){return{x:b,y:d.orig_spectrum[i]};}),
+                borderColor:'#58a6ff',borderWidth:2,borderDash:[6,3],pointRadius:0,
+                fill:{target:'origin',above:'rgba(88,166,255,.10)'},tension:.2};
+            datasets.push(dsO);
+        }
+
+        spectrumChart = new Chart(ctx, {
+            type:'line', data:{datasets:datasets},
+            options:{
+                responsive:true, maintainAspectRatio:false, animation:false,
+                interaction:{mode:'nearest',intersect:false},
+                plugins:{
+                    legend:{
+                        labels:{color:'#8b949e',font:{size:10},usePointStyle:true,pointStyleWidth:8},
+                        onClick:function(e,item,legend){
+                            var idx=item.datasetIndex,ci=legend.chart;
+                            ci.isDatasetVisible(idx)?ci.hide(idx):ci.show(idx);
+                            var key=ci.data.datasets[idx]._spectrumKey;
+                            if(key) spectrumHidden[key]=!ci.isDatasetVisible(idx);
+                        }
+                    },
+                    tooltip:{callbacks:{
+                        title:function(it){return '波段 '+it[0].parsed.x;},
+                        label:function(it){return it.dataset.label+': '+it.parsed.y.toFixed(4);}
+                    }}
+                },
+                scales:{
+                    x:{type:'linear',title:{display:true,text:'波段序号',color:'#64748b'},ticks:{color:'#484f58'},grid:{color:'rgba(48,54,61,.4)'}},
+                    y:{title:{display:true,text:'光谱值',color:'#64748b'},ticks:{color:'#484f58'},grid:{color:'rgba(48,54,61,.4)'}}
+                }
+            }
+        });
+        datasets.forEach(function(ds){
+            if(ds._spectrumKey&&spectrumHidden[ds._spectrumKey]){
+                var idx=spectrumChart.data.datasets.indexOf(ds);
+                if(idx>=0) spectrumChart.hide(idx);
+            }
+        });
+        spectrumChart.update();
+    }
+
+    // 拖拽上传
+    let ua=document.getElementById('uploadArea');
+    ua.addEventListener('dragover',e=>{e.preventDefault();ua.style.borderColor='#14b8a6'});
+    ua.addEventListener('dragleave',e=>{ua.style.borderColor='#1e3346'});
+    ua.addEventListener('drop',e=>{
+        e.preventDefault();ua.style.borderColor='#1e3346';
+        if(e.dataTransfer.files.length) handleUpload(e.dataTransfer.files[0]);
+    });
+</script>
+</body>
+</html>
