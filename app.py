@@ -76,13 +76,11 @@ def make_rgb_pixels(data_3d, r_band, g_band, b_band):
     return np.stack([ch_r, ch_g, ch_b], axis=-1)  # (H, W, 3)
 
 
-def column_rgb_pixels(rgb_img, col, direction):
-    """从 (H, W, 3) 中取第 col 列的 RGB 像素，按 direction 排序。"""
+def column_rgb_pixels(rgb_img, col):
+    """从 (H, W, 3) 中取第 col 列的 RGB 像素，自然顺序（top→bottom）。"""
     H = rgb_img.shape[0]
     strip = rgb_img[:, col, :].copy()  # (H, 3)
-    if direction == -1:
-        strip = strip[::-1]
-    return strip.tolist()  # list of [r,g,b]
+    return strip.tolist()  # list of [r,g,b], index 0 = top
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -173,8 +171,8 @@ def init_scan():
     precomputed_cols = []
     for w in range(width):
         direction = 1 if w % 2 == 0 else -1  # S-shape
-        orig_px = column_rgb_pixels(rgb_orig, w, direction)
-        recon_px = column_rgb_pixels(rgb_recon, w, direction)
+        orig_px = column_rgb_pixels(rgb_orig, w)
+        recon_px = column_rgb_pixels(rgb_recon, w)
         precomputed_cols.append({
             'orig_rgb': orig_px,
             'recon_rgb': recon_px,

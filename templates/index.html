@@ -80,9 +80,9 @@
             <div class="band-row"><label style="color:#4ade80">G</label><input type="number" id="gBand" value="20" min="1"></div>
             <div class="band-row"><label style="color:#60a5fa">B</label><input type="number" id="bBand" value="10" min="1"></div>
             <span class="spacer"></span>
-            <label>像素/秒:</label>
-            <input type="range" id="speedSlider" min="200" max="8000" value="1000" step="100" oninput="updateSpeed(this.value)">
-            <span id="speedLabel" style="font-size:.78rem;color:#5eead4">1000 px/s</span>
+            <label>扫描速度 (px/s):</label>
+            <input type="range" id="speedSlider" min="100" max="3000" value="500" step="50" oninput="updateSpeed(this.value)">
+            <span id="speedLabel" style="font-size:.78rem;color:#5eead4">500 px/s</span>
             <button class="btn btn-primary" onclick="startScan()" id="startBtn">开始扫描</button>
             <button class="btn btn-secondary" onclick="togglePause()" id="pauseBtn" disabled>暂停</button>
             <button class="btn btn-accent" onclick="resetScan()">重置</button>
@@ -122,26 +122,23 @@
 <script>
     // ═══════════ 全局状态 ═══════════
     let fileId = null, imageW = 0, imageH = 0, imageB = 0;
-    let pxPerSec = 1000;
-    let animId = null, paused = false;
+    let pxPerSec = 500;        // 上下扫描速度（像素/秒）
+    let batchSize = 20;        // 每次扫描的列数
+    let scanTimer = null, paused = false;
 
-    // 列数据缓存（init 后一次性加载）
-    let columnData = [];  // [{direction, orig_rgb:[[r,g,b]...], recon_rgb:[[r,g,b]...]}]
-
-    // 扫描游标（左画布 = 拍摄端）
-    let captureCol = 0, captureRow = 0;       // 当前拍摄到的位置
-
-    // 右画布游标（重构端，滞后）
-    let reconCol = 0, reconRow = 0;           // 右画布当前显示到的位置
-    let rightQueue = [];                        // 已完成压缩传输的列索引队列
+    // 列数据缓存
+    let columnData = [];
+    // 扫描状态
+    let batchIdx = 0;          // 当前批次索引（左画布）
+    let scanRow  = 0;          // 当前批次内的扫描行（0..H-1）
+    let reconBatchIdx = -1;    // 右画布当前批次（滞后 1 批）
+    let reconScanRow = 0;      // 右画布当前扫描行
 
     // 光谱
     let spectrumChart = null, spectrumHidden = {};
 
-    function updateSpeed(v) {
-        pxPerSec = parseInt(v);
-        document.getElementById('speedLabel').textContent = pxPerSec + ' px/s';
-    }
+    function updateSpeed(v) { pxPerSec = parseInt(v);
+        document.getElementById('speedLabel').textContent = v + ' px/s'; }
 
     // ═══════════ 上传 ═══════════
     async function handleUpload(file) {
@@ -179,7 +176,6 @@
         let bb = parseInt(document.getElementById('bBand').value)||10;
 
         try {
-            // 1) 拟合模型 + 预计算
             let r1 = await fetch('/init', {
                 method:'POST', headers:{'Content-Type':'application/json'},
                 body: JSON.stringify({file_id:fileId, level:'light', r_band:rb, g_band:gb, b_band:bb})
@@ -187,7 +183,6 @@
             let d1 = await r1.json();
             if (d1.error) throw new Error(d1.error);
 
-            // 2) 一次性加载所有列 RGB 数据
             let r2 = await fetch('/columns_all?sid='+fileId);
             let d2 = await r2.json();
             if (d2.error) throw new Error(d2.error);
@@ -198,13 +193,9 @@
             return;
         }
 
-        // 准备画布
         setupCanvases();
-
-        // 重置状态
-        captureCol = 0; captureRow = 0;
-        reconCol = 0; reconRow = 0;
-        rightQueue = [];
+        batchIdx = 0; scanRow = 0;
+        reconBatchIdx = -1; reconScanRow = 0;
         paused = false;
 
         document.getElementById('startBtn').disabled = true;
@@ -213,82 +204,96 @@
         document.getElementById('spectrumCard').classList.remove('hidden');
         btn.textContent = '扫描中...';
 
-        // 启动动画循环
         let lastTime = performance.now();
-        let pxAccum = 0;
+        let rowAccum = 0;
 
         function animate(now) {
-            if (paused) { animId = null; return; }
-            animId = requestAnimationFrame(animate);
+            if (paused) { scanTimer = null; return; }
+            scanTimer = requestAnimationFrame(animate);
 
             let dt = (now - lastTime) / 1000;
             lastTime = now;
-            if (dt <= 0 || dt > 0.5) dt = 0.016;  // cap at ~60fps equivalent
+            if (dt <= 0 || dt > 0.5) dt = 0.016;
 
-            pxAccum += pxPerSec * dt;
-            let pixelsToAdvance = Math.floor(pxAccum);
-            pxAccum -= pixelsToAdvance;
+            rowAccum += pxPerSec * dt;
+            let rows = Math.floor(rowAccum);
+            rowAccum -= rows;
 
-            for (let p = 0; p < pixelsToAdvance; p++) {
-                advanceOnePixel();
-                if (captureCol >= imageW) { finishScan(); return; }
+            // 左画布：拍 batchSize 列，每帧画 rows 行（逐行 S 形）
+            let totalBatches = Math.ceil(imageW / batchSize);
+            for (let r = 0; r < rows && batchIdx < totalBatches; r++) {
+                drawOneRow('origCanvas', batchIdx, scanRow);
+                scanRow++;
+                if (scanRow >= imageH) {
+                    // 当前批次拍完 → 压缩→传输→进入右队列
+                    batchIdx++;
+                    scanRow = 0;
+                }
             }
 
+            // 右画布：滞后 1 批次（左画布 batchIdx>0 才开始）
+            if (batchIdx >= 1 && reconBatchIdx < batchIdx - 1) {
+                reconBatchIdx = batchIdx - 1; reconScanRow = 0;
+            }
+            if (reconBatchIdx >= 0) {
+                let endBatch = Math.min(reconBatchIdx + 1, totalBatches);
+                for (let r = 0; r < rows && reconBatchIdx < endBatch; r++) {
+                    drawOneRow('reconCanvas', reconBatchIdx, reconScanRow);
+                    reconScanRow++;
+                    if (reconScanRow >= imageH) {
+                        reconBatchIdx++;
+                        reconScanRow = 0;
+                    }
+                }
+            }
+
+            updateStatus();
             updateProgress();
+
+            if (batchIdx >= totalBatches) { finishScan(); return; }
         }
 
-        animId = requestAnimationFrame(animate);
+        scanTimer = requestAnimationFrame(animate);
     }
 
-    function advanceOnePixel() {
-        // ── 1) 左画布：拍摄端逐像素绘制 ──
-        if (captureCol < imageW) {
-            let col = columnData[captureCol];
-            if (col) {
-                let rgb = col.orig_rgb[captureRow];
-                drawCanvasPixel('origCanvas', captureCol, captureRow, col.direction, rgb);
-            }
-            // 更新状态文字
-            let dirLabel = columnData[captureCol] && columnData[captureCol].direction === 1 ? '↓' : '↑';
-            document.getElementById('origStatus').innerHTML =
-                '第'+captureCol+'列 '+dirLabel+' row='+captureRow;
-
-            captureRow++;
-            if (captureRow >= imageH) {
-                rightQueue.push(captureCol);
-                captureCol++;
-                captureRow = 0;
-            }
-        }
-
-        // ── 2) 右画布：重构端（滞后）逐像素绘制 ──
-        if (rightQueue.length > 0) {
-            let rColIdx = rightQueue[0];
-            if (reconCol < rColIdx || (reconCol === rColIdx && reconRow < imageH)) {
-                if (reconCol < rColIdx) { reconCol = rColIdx; reconRow = 0; }
-                let col = columnData[reconCol];
-                if (col && reconRow < imageH) {
-                    let rgb = col.recon_rgb[reconRow];
-                    drawCanvasPixel('reconCanvas', reconCol, reconRow, col.direction, rgb);
-                    document.getElementById('reconStatus').innerHTML =
-                        '第'+reconCol+'列 '+ (col.direction===1?'↓':'↑') +' row='+reconRow;
-                }
-                reconRow++;
-                if (reconRow >= imageH) {
-                    reconCol++;
-                    reconRow = 0;
-                    if (reconCol > rightQueue[0]) { rightQueue.shift(); }
-                }
-            }
-        }
-    }
-
-    function drawCanvasPixel(canvasId, col, row, direction, rgb) {
+    /** 在画布上绘制一个批次内某一行（batchSize 列 × 1 像素） */
+    function drawOneRow(canvasId, bIdx, row) {
         let canvas = document.getElementById(canvasId);
         let ctx = canvas.getContext('2d');
-        let y = (direction === 1) ? row : (imageH - 1 - row);
-        ctx.fillStyle = 'rgb('+rgb[0]+','+rgb[1]+','+rgb[2]+')';
-        ctx.fillRect(col, y, 1, 1);
+        let startCol = bIdx * batchSize;
+        let endCol = Math.min(startCol + batchSize, imageW);
+        // 批次方向: 偶数批↓, 奇数批↑
+        let batchDirDown = (bIdx % 2 === 0);
+
+        for (let c = startCol; c < endCol; c++) {
+            let colData = columnData[c];
+            if (!colData) continue;
+            let key = (canvasId === 'origCanvas') ? 'orig_rgb' : 'recon_rgb';
+            let rgbArr = colData[key];
+            // 源数据均按自然顺序(index 0 = 顶, index H-1 = 底)
+            let srcIdx = batchDirDown ? row : (imageH - 1 - row);
+            if (srcIdx < 0 || srcIdx >= rgbArr.length) continue;
+            let rgb = rgbArr[srcIdx];
+            // 均画在物理位置 y=srcIdx
+            ctx.fillStyle = 'rgb('+rgb[0]+','+rgb[1]+','+rgb[2]+')';
+            ctx.fillRect(c, srcIdx, 1, 1);
+        }
+    }
+
+    function updateStatus() {
+        let tb = Math.ceil(imageW / batchSize);
+        let dirLabel = (batchIdx % 2 === 0) ? '↓' : '↑';
+        document.getElementById('origStatus').innerHTML =
+            '批次'+(batchIdx+1)+'/'+tb+' '+dirLabel+' 行'+scanRow+'/'+imageH;
+        document.getElementById('reconStatus').innerHTML =
+            reconBatchIdx >= 0 ? '批次'+(reconBatchIdx+1)+'/'+tb+' 滞后1批' : '等待中...';
+    }
+
+    function updateProgress() {
+        let pct = Math.min(100, Math.round((batchIdx * imageH + scanRow) / (Math.ceil(imageW/batchSize) * imageH) * 100));
+        document.getElementById('progressFill').style.width = pct+'%';
+        document.getElementById('progressText').textContent =
+            Math.min(batchIdx * batchSize, imageW)+' / '+imageW+' 列';
     }
 
     function setupCanvases() {
@@ -298,16 +303,10 @@
             let ctx = c.getContext('2d');
             ctx.fillStyle = '#0a141d'; ctx.fillRect(0,0,imageW,imageH);
         });
-        document.getElementById('progressFill').style.width = '0%';
-        document.getElementById('progressText').textContent = '0 / '+imageW+' 列';
         document.getElementById('origStatus').innerHTML = '待机';
         document.getElementById('reconStatus').innerHTML = '待机';
-    }
-
-    function updateProgress() {
-        let pct = Math.min(100, Math.round(captureCol / imageW * 100));
-        document.getElementById('progressFill').style.width = pct+'%';
-        document.getElementById('progressText').textContent = captureCol+' / '+imageW+' 列';
+        document.getElementById('progressFill').style.width = '0%';
+        document.getElementById('progressText').textContent = '0 / '+imageW+' 列';
     }
 
     function togglePause() {
@@ -315,36 +314,44 @@
         let btn = document.getElementById('pauseBtn');
         if (paused) {
             btn.textContent = '继续';
-            if (animId) { cancelAnimationFrame(animId); animId = null; }
+            if (scanTimer) { cancelAnimationFrame(scanTimer); scanTimer = null; }
         } else {
             btn.textContent = '暂停';
-            // 重新启动动画
-            let lastTime = performance.now();
-            let pxAccum = 0;
+            // 重启动画
+            let lastTime = performance.now(), rowAccum = 0;
+            let totalBatches = Math.ceil(imageW / batchSize);
             function animate(now) {
-                if (paused) { animId = null; return; }
-                animId = requestAnimationFrame(animate);
-                let dt = (now - lastTime) / 1000;
-                lastTime = now;
+                if (paused) { scanTimer = null; return; }
+                scanTimer = requestAnimationFrame(animate);
+                let dt = (now - lastTime) / 1000; lastTime = now;
                 if (dt <= 0 || dt > 0.5) dt = 0.016;
-                pxAccum += pxPerSec * dt;
-                let pts = Math.floor(pxAccum);
-                pxAccum -= pts;
-                for (let p = 0; p < pts; p++) {
-                    advanceOnePixel();
-                    if (captureCol >= imageW) { finishScan(); return; }
+                rowAccum += pxPerSec * dt;
+                let rows = Math.floor(rowAccum); rowAccum -= rows;
+                for (let r = 0; r < rows && batchIdx < totalBatches; r++) {
+                    drawOneRow('origCanvas', batchIdx, scanRow);
+                    scanRow++;
+                    if (scanRow >= imageH) { batchIdx++; scanRow = 0; }
                 }
-                updateProgress();
+                if (batchIdx >= 1 && reconBatchIdx < batchIdx - 1) { reconBatchIdx = batchIdx - 1; reconScanRow = 0; }
+                if (reconBatchIdx >= 0) {
+                    let eb = Math.min(reconBatchIdx + 1, totalBatches);
+                    for (let r = 0; r < rows && reconBatchIdx < eb; r++) {
+                        drawOneRow('reconCanvas', reconBatchIdx, reconScanRow);
+                        reconScanRow++;
+                        if (reconScanRow >= imageH) { reconBatchIdx++; reconScanRow = 0; }
+                    }
+                }
+                updateStatus(); updateProgress();
+                if (batchIdx >= totalBatches) { finishScan(); return; }
             }
-            animId = requestAnimationFrame(animate);
+            scanTimer = requestAnimationFrame(animate);
         }
     }
 
     function resetScan() {
-        if (animId) { cancelAnimationFrame(animId); animId = null; }
-        captureCol = 0; captureRow = 0;
-        reconCol = 0; reconRow = 0;
-        rightQueue = [];
+        if (scanTimer) { cancelAnimationFrame(scanTimer); scanTimer = null; }
+        batchIdx = 0; scanRow = 0;
+        reconBatchIdx = -1; reconScanRow = 0;
         paused = false;
         if (fileId) {
             setupCanvases();
@@ -355,7 +362,7 @@
     }
 
     function finishScan() {
-        if (animId) { cancelAnimationFrame(animId); animId = null; }
+        if (scanTimer) { cancelAnimationFrame(scanTimer); scanTimer = null; }
         document.getElementById('startBtn').disabled = false;
         document.getElementById('startBtn').textContent = '开始扫描';
         document.getElementById('pauseBtn').disabled = true;
@@ -374,8 +381,6 @@
             let px = Math.floor((e.clientX - rect.left) * sx);
             let py = Math.floor((e.clientY - rect.top) * sy);
             if (px < 0 || px >= imageW || py < 0 || py >= imageH) return;
-            // 注意：画布上 y 是物理坐标，但 S 形扫描时偶数列 y=0 是顶，奇数列 y=H-1 是顶
-            // 光谱数据按物理坐标存储，无需转换
             fetchSpectrum(px, py);
         });
     });
